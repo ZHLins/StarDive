@@ -2659,10 +2659,13 @@ class QwenDirectLiveAgent:
             self.replay.detail("speech_skip", speech=speech, reason=reason)
 
     def _cancel_paused_goal(self) -> None:
-        # An idle checkpoint has no running turn left to persist the user's cancellation.
-        if not self._busy and (self._checkpoint_paused or self._takeover_paused):
+        # A restored pause has no in-memory flags or running turn to persist cancellation.
+        primary = self.context.primary_goal
+        if not self._busy and (
+            self._checkpoint_paused or self._takeover_paused or (primary and primary.status == "paused")
+        ):
             goal = self.context.active_primary_goal_text
-            if self._pending_confirm is None or self._pending_confirm.goal_text == goal:
+            if goal and (self._pending_confirm is None or self._pending_confirm.goal_text == goal):
                 self.context.queue_goal(goal, "cancelled")
         self._checkpoint_paused = False
         self._takeover_paused = False
