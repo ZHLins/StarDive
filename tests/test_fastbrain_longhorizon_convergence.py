@@ -601,6 +601,47 @@ def test_mid_task_transient_ws_retry_and_checkpoint_fallback_vs_permanent_44xx(m
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("stop", [None, "escape", "voice"])
+def test_restart_keeps_only_resumable_checkpoint_progress(monkeypatch, tmp_path, stop):
+    from contextlib import closing
+
+    from freefall.stardive.context import ContextManager
+
+    async def run():
+        peer = _Peer([_Turn("click 200 200"), _Turn(drop=ConnectionResetError())])
+        monkeypatch.setattr(qwen_realtime, "ws_connect", AsyncMock(return_value=peer))
+        client = Client("success")
+        s = client.session
+        client.frame(1)
+        db = tmp_path / "checkpoint.sqlite"
+        agent = s.live = QwenDirectLiveAgent(
+            s, adapter=qwen_realtime.QwenRealtimeAdapter("offline", max_hot_ws_turns=4), db_path=db, scope_key="resume"
+        )
+        await agent.start()
+        try:
+            await agent._run_utterance(None, "跨表核对数据", text_input=True)
+            assert agent._checkpoint_paused
+            if stop == "escape":
+                await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "escape"}}))
+            elif stop == "voice":
+                agent._interrupt_for_voice(stop=True)
+        finally:
+            await agent.close()
+
+        with closing(ColdMemoryStore(db, encrypt=True)) as store:
+            restored = ContextManager(store=store, scope_key="resume")
+            assert restored.hydrated
+            packet = restored.build_recovery_packet()
+            if stop is None:
+                assert restored.active_primary_goal_text == "跨表核对数据"
+                assert "click 200 200 -> dispatched_check_new_frame" in packet
+            else:
+                assert not restored.active_primary_goal_text
+                assert "click 200 200" not in packet
+
+    asyncio.run(run())
+
+
 def test_input_takeover_pauses_goal_for_resume_while_escape_hard_cancels(monkeypatch):
     """Human input takeover suspends active goal for '继续' resume; double-Esc ('escape') hard-retires it."""
 
