@@ -2658,6 +2658,17 @@ class QwenDirectLiveAgent:
         if self.replay is not None and type(speech) is int and speech > 0 and reason in _SPEECH_SKIP_REASONS:
             self.replay.detail("speech_skip", speech=speech, reason=reason)
 
+    def _cancel_paused_goal(self) -> None:
+        # An idle checkpoint has no running turn left to persist the user's cancellation.
+        if not self._busy and (self._checkpoint_paused or self._takeover_paused):
+            goal = self.context.active_primary_goal_text
+            if self._pending_confirm is None or self._pending_confirm.goal_text == goal:
+                self.context.queue_goal(goal, "cancelled")
+        self._checkpoint_paused = False
+        self._takeover_paused = False
+        self._inspect_next_turn = None
+        self._pending_ask_options.clear()
+
     def _interrupt_for_voice(self, stop: bool = False) -> None:
         self.stats["barge_ins"] += 1
         self._last_interrupt_ts = time.monotonic()
@@ -2665,10 +2676,7 @@ class QwenDirectLiveAgent:
         self._interrupt_reason = "voice_barge_in"
         self._last_barge_was_stop = stop
         if stop:
-            self._checkpoint_paused = False
-            self._takeover_paused = False
-            self._inspect_next_turn = None
-            self._pending_ask_options.clear()
+            self._cancel_paused_goal()
             self._pending_confirm = None
             if not self._busy and isinstance(self.adapter, QwenRealtimeAdapter):
                 self.adapter.retire_active_goal()
@@ -2860,10 +2868,7 @@ class QwenDirectLiveAgent:
         self._last_takeover_scope = scope
         if scope != "input":
             self._voice_question = ""
-            self._checkpoint_paused = False
-            self._takeover_paused = False
-            self._inspect_next_turn = None
-            self._pending_ask_options.clear()
+            self._cancel_paused_goal()
         if self.native_vad:
             self.native_vad.takeover = scope == "input"
         if self.duplex:
@@ -7066,9 +7071,10 @@ class QwenDirectLiveAgent:
                 is_input_takeover and not revoked_mid_turn and (bool(voice_goal) or self._has_resumable_goal())
             )
             status = "cancelled" if self._cancel_event.is_set() else outcome
+            # A failed turn can still leave a resumable goal. Hydration drops receipts for terminal errors.
             goal_status = (
                 "paused"
-                if (is_steering_barge or preserve_takeover_goal)
+                if is_steering_barge or preserve_takeover_goal or (status == "error" and self._checkpoint_paused)
                 else ("done" if zero_action_plain_reply and status == "incomplete" else status)
             )
             if preserve_takeover_goal:
